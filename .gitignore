@@ -1,0 +1,14 @@
+# dados do usuario - nao vao para o repositorio
+macros/
+config.json
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# empacotamento
+build/
+dist/
+*.spec
