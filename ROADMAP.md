@@ -2,7 +2,7 @@
 
 Estado do projeto e o que vem a seguir. Ordenado por quando dói, não por dificuldade.
 
-## Já feito (v0.4)
+## Já feito (v0.5)
 
 - [x] Gravação de mouse e teclado com os intervalos reais
 - [x] Reprodução com repetições e loop infinito
@@ -17,6 +17,10 @@ Estado do projeto e o que vem a seguir. Ordenado por quando dói, não por dific
 - [x] Biblioteca de macros na pasta `macros/`
 - [x] Aba de configurações com `config.json`
 - [x] Rodar direto do fonte, sem compilar
+- [x] Coordenadas ancoradas na janela alvo (formato de macro v2)
+- [x] Contagem regressiva antes de reproduzir
+- [x] Botão de pânico que solta teclas e botões presos sempre
+- [x] Captura opcional só com a janela alvo em foco
 
 ## Em aberto
 
@@ -29,14 +33,9 @@ Estado do projeto e o que vem a seguir. Ordenado por quando dói, não por dific
 
 ## 1 · Destravar o uso real
 
-- [ ] **Coordenadas relativas à janela.** Hoje tudo é absoluto na tela: mover a janela do
-      jogo quebra a macro inteira. Guardar `(x - win.x, y - win.y)` e re-ancorar com
-      `win32gui.FindWindow` / `GetWindowRect` na reprodução.
 - [ ] **Movimento de câmera por input relativo.** Gravar o delta entre pontos e reproduzir
       com `MOUSEEVENTF_MOVE` relativo, em vez de posição absoluta. É a falha número um de
       macro em jogo.
-- [ ] **Contagem regressiva antes de tocar.** Três segundos entre apertar a tecla e a
-      macro começar, para dar tempo de focar o jogo.
 
 ## 2 · Ganho rápido
 
@@ -52,8 +51,6 @@ Estado do projeto e o que vem a seguir. Ordenado por quando dói, não por dific
       lixo no começo e no fim.
 - [ ] **Compressão dos movimentos.** Simplificação de linha (Ramer–Douglas–Peucker) sobre
       as sequências de `move`, tolerância de ~3 px.
-- [ ] **Botão de pânico de verdade.** O F10 chamar `_release_all()` sempre, mesmo sem
-      reprodução ativa, e soltar os modificadores por precaução.
 - [ ] **Testes automatizados.** `pytest` com round-trip de `key_to_str`/`str_to_key` e um
       controlador falso para conferir a ordem dos eventos.
 
@@ -70,8 +67,5 @@ Estado do projeto e o que vem a seguir. Ordenado por quando dói, não por dific
 
 ## 5 · Confiança
 
-- [ ] **Capturar só na janela alvo.** Comparar `GetForegroundWindow()` com o handle da
-      janela escolhida e descartar o evento se não bater. Com isso, nada do que você
-      digita fora do jogo chega perto do programa — é o item mais valioso desta seção.
 - [ ] **Hash do arquivo de macro.** SHA-256 exibido no painel, para saber se um `.json`
       foi trocado.

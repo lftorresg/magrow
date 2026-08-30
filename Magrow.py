@@ -16,6 +16,9 @@ Como conferir que nao ha nada escondido:
     da classe Recorder.
   - o unico acesso a disco esta em Settings (config.json) e na Library
     (a pasta macros/, do lado deste arquivo). Nada fora daqui.
+  - com "Capturar so com essa janela em foco" ligado, o programa descarta
+    tudo que acontece fora da janela alvo antes de qualquer coisa: veja
+    Recorder._in_scope.
 
 Estrutura:
   PARTE 1  logica    - captura, reproducao, atalhos, configuracao  (intacta)
@@ -39,7 +42,7 @@ from pynput import mouse, keyboard
 
 
 APP_NAME = "Magrow"
-APP_VERSION = "0.4"
+APP_VERSION = "0.5"
 
 IS_WINDOWS = (os.name == "nt")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -117,8 +120,11 @@ DEFAULTS = {
     "hold_ms": 55,        # tempo minimo com o botao pressionado
     "settle_ms": 25,      # pausa entre mover o cursor e apertar o botao
     "move_ms": 12,        # intervalo minimo entre movimentos gravados
+    "countdown_s": 3,     # segundos entre apertar tocar e a macro comecar
     "topmost": True,
     "record_moves": True,
+    "anchor_window": True,   # gravar/reproduzir ancorado na janela alvo
+    "scope_only": False,     # so capturar com a janela alvo em foco
 }
 
 
@@ -272,6 +278,72 @@ class WinInput:
         self._send(self.WHEEL, data=int(dy * 120))
 
 
+# ----------------------------------------------- janelas do Windows
+
+class WinWindows:
+    """Consulta janelas: qual esta em foco, titulo, classe e retangulo.
+
+    E a base de dois recursos: ancorar as coordenadas na janela do jogo
+    (para a macro nao quebrar quando a janela muda de lugar) e so capturar
+    enquanto essa janela esta em foco.
+    """
+
+    @staticmethod
+    def foreground():
+        if not IS_WINDOWS:
+            return 0
+        try:
+            return ctypes.windll.user32.GetForegroundWindow()
+        except Exception:
+            return 0
+
+    @staticmethod
+    def title(hwnd):
+        if not (IS_WINDOWS and hwnd):
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(512)
+            ctypes.windll.user32.GetWindowTextW(hwnd, buf, 512)
+            return buf.value
+        except Exception:
+            return ""
+
+    @staticmethod
+    def cls(hwnd):
+        if not (IS_WINDOWS and hwnd):
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(256)
+            ctypes.windll.user32.GetClassNameW(hwnd, buf, 256)
+            return buf.value
+        except Exception:
+            return ""
+
+    @staticmethod
+    def rect(hwnd):
+        """(x, y, largura, altura) da janela, ou None."""
+        if not (IS_WINDOWS and hwnd):
+            return None
+        try:
+            from ctypes import wintypes
+            r = wintypes.RECT()
+            if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r)):
+                return None
+            return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        except Exception:
+            return None
+
+    @staticmethod
+    def find(titulo, classe=None):
+        """Procura a janela pelo titulo exato; devolve 0 se nao achar."""
+        if not (IS_WINDOWS and titulo):
+            return 0
+        try:
+            return ctypes.windll.user32.FindWindowW(classe or None, titulo)
+        except Exception:
+            return 0
+
+
 # ------------------------------------------------------------- gravacao
 
 class Recorder:
@@ -282,14 +354,44 @@ class Recorder:
         self.active = False
         self.record_moves = True
         self.move_throttle = 0.012
+        # janela alvo: ancora as coordenadas e (opcional) limita a captura
+        self.anchor = True
+        self.scope_only = False
+        self.target_hwnd = 0
+        self.window = None          # {title, class, x, y, w, h} da gravacao
         self._t_last = 0.0
         self._t_last_move = 0.0
+        self._fg_cache = (0.0, 0)
 
-    def start(self):
+    def start(self, hwnd=0):
         self.events = []
         self.active = True
+        self.target_hwnd = hwnd
+        self.window = None
+        if hwnd and self.anchor:
+            r = WinWindows.rect(hwnd)
+            if r:
+                self.window = {"title": WinWindows.title(hwnd),
+                               "class": WinWindows.cls(hwnd),
+                               "x": r[0], "y": r[1], "w": r[2], "h": r[3]}
         self._t_last = time.perf_counter()
         self._t_last_move = 0.0
+
+    def _in_scope(self):
+        """True se pode capturar agora (checa o foco no maximo 20x/s)."""
+        if not (self.scope_only and self.target_hwnd):
+            return True
+        agora = time.perf_counter()
+        if agora - self._fg_cache[0] > 0.05:
+            self._fg_cache = (agora, WinWindows.foreground())
+        return self._fg_cache[1] == self.target_hwnd
+
+    def _rel(self, ev, x, y):
+        """Guarda tambem a posicao relativa ao canto da janela alvo."""
+        if self.window:
+            ev["rx"] = x - self.window["x"]
+            ev["ry"] = y - self.window["y"]
+        return ev
 
     def stop(self):
         self.active = False
@@ -303,28 +405,31 @@ class Recorder:
     def on_move(self, x, y):
         if not self.active or not self.record_moves:
             return
+        if not self._in_scope():
+            return
         now = time.perf_counter()
         if now - self._t_last_move < self.move_throttle:
             return
         self._t_last_move = now
-        self.events.append({"dt": self._dt(), "e": "move", "x": x, "y": y})
+        self.events.append(self._rel(
+            {"dt": self._dt(), "e": "move", "x": x, "y": y}, x, y))
 
     def on_click(self, x, y, button, pressed):
-        if not self.active:
+        if not self.active or not self._in_scope():
             return
-        self.events.append({
+        self.events.append(self._rel({
             "dt": self._dt(), "e": "click", "x": x, "y": y,
-            "b": BTN_NAME.get(button, "left"), "down": bool(pressed)})
+            "b": BTN_NAME.get(button, "left"), "down": bool(pressed)}, x, y))
 
     def on_scroll(self, x, y, dx, dy):
-        if not self.active:
+        if not self.active or not self._in_scope():
             return
-        self.events.append({
+        self.events.append(self._rel({
             "dt": self._dt(), "e": "scroll", "x": x, "y": y,
-            "dx": dx, "dy": dy})
+            "dx": dx, "dy": dy}, x, y))
 
     def on_key(self, key, pressed):
-        if not self.active:
+        if not self.active or not self._in_scope():
             return
         self.events.append({
             "dt": self._dt(), "e": "key",
@@ -350,6 +455,8 @@ class Player:
                 self.win = None       # cai no pynput se algo der errado
         self.hold = 0.055
         self.settle = 0.025
+        self.anchor = True          # re-ancorar na janela alvo ao tocar
+        self._off = None            # (dx, dy, escala_x, escala_y) resolvido
         self.stop_flag = threading.Event()
         self.thread = None
         self.on_status = on_status
@@ -363,13 +470,40 @@ class Player:
     def running(self):
         return self.thread is not None and self.thread.is_alive()
 
-    def start(self, events, repeats, speed):
+    def start(self, events, repeats, speed, window=None):
         if self.running or not events:
             return
+        self._off = self._resolve_anchor(window)
         self.stop_flag.clear()
         self.thread = threading.Thread(
             target=self._run, args=(list(events), repeats, speed), daemon=True)
         self.thread.start()
+
+    def _resolve_anchor(self, window):
+        """Acha a janela alvo agora e calcula deslocamento e escala.
+
+        Devolve None quando nao da para ancorar - ai a reproducao usa as
+        coordenadas absolutas gravadas, como antes.
+        """
+        if not (self.anchor and window and IS_WINDOWS):
+            return None
+        hwnd = WinWindows.find(window.get("title"), window.get("class"))
+        if not hwnd:
+            hwnd = WinWindows.find(window.get("title"))
+        r = WinWindows.rect(hwnd) if hwnd else None
+        if not r:
+            self.on_status("janela alvo não encontrada — usando coordenadas fixas")
+            return None
+        larg = window.get("w") or r[2] or 1
+        alt = window.get("h") or r[3] or 1
+        return (r[0], r[1], r[2] / larg, r[3] / alt)
+
+    def _point(self, ev):
+        """Coordenada final do evento, ancorada quando possivel."""
+        if self._off and "rx" in ev:
+            ox, oy, sx, sy = self._off
+            return int(ox + ev["rx"] * sx), int(oy + ev["ry"] * sy)
+        return ev["x"], ev["y"]
 
     def stop(self):
         self.stop_flag.set()
@@ -437,17 +571,17 @@ class Player:
     def _apply(self, ev):
         kind = ev["e"]
         if kind == "move":
-            self._move(ev["x"], ev["y"])
+            self._move(*self._point(ev))
         elif kind == "click":
             name = ev["b"]
             if ev["down"]:
-                self._move(ev["x"], ev["y"])
+                self._move(*self._point(ev))
                 self._sleep(self.settle)     # deixa o jogo notar o cursor
                 self._btn_down(name)
             else:
                 self._btn_up(name)
         elif kind == "scroll":
-            self._move(ev["x"], ev["y"])
+            self._move(*self._point(ev))
             if self.win:
                 self.win.scroll(ev["dy"])
             else:
@@ -462,6 +596,32 @@ class Player:
             else:
                 self.kb_ctl.release(key)
                 self._held_keys.discard(ev["k"])
+
+    def panic(self):
+        """Solta tudo, mesmo sem reproducao ativa.
+
+        Se uma macro morre com Shift ou o botao do mouse pressionado, o
+        sistema inteiro fica estranho ate voce apertar a tecla na mao. O
+        botao de parar chama isto sempre, custe 1 ms.
+        """
+        self._release_all()
+        if not IS_WINDOWS:
+            return          # a solta preventiva abaixo e especifica do Windows
+        for k in (keyboard.Key.shift, keyboard.Key.shift_r,
+                  keyboard.Key.ctrl, keyboard.Key.ctrl_r,
+                  keyboard.Key.alt, keyboard.Key.alt_gr, keyboard.Key.cmd):
+            try:
+                self.kb_ctl.release(k)
+            except Exception:
+                pass
+        for b in ("left", "right", "middle"):
+            try:
+                if self.win:
+                    self.win.release(b)
+                else:
+                    self.mouse_ctl.release(NAME_BTN[b])
+            except Exception:
+                pass
 
     def _release_all(self):
         """Solta o que ficou preso quando a reproducao para no meio."""
@@ -524,14 +684,22 @@ class Library:
         return out
 
     @staticmethod
-    def save(nome, eventos):
+    def save(nome, eventos, janela=None):
         Library.ensure()
         seguro = "".join(c for c in nome if c.isalnum() or c in " -_").strip()
         seguro = seguro or "macro"
         caminho = os.path.join(MACRO_DIR, seguro + ".json")
+        dados = {"version": 2, "window": janela, "events": eventos}
         with open(caminho, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "events": eventos}, f, indent=1)
+            json.dump(dados, f, indent=1)
         return caminho
+
+    @staticmethod
+    def read(caminho):
+        """Devolve (eventos, janela). Aceita o formato antigo sem janela."""
+        with open(caminho, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+        return dados["events"], dados.get("window")
 
     @staticmethod
     def delete(caminho):
@@ -855,10 +1023,19 @@ class App:
         self.hotkeys = None
         self.capture_target = None      # qual atalho esta esperando tecla
         self.selected_path = None
+        self.target_hwnd = 0            # janela alvo (0 = nenhuma)
+        self.target_title = ""
+        self.macro_window = None        # janela em que a macro foi gravada
+        self._count = 0                 # contagem regressiva
+        self._count_job = None
+        self._det = 0
         self.player = Player(self.set_sub_async, self.on_play_finish,
                              self.set_progress_async)
         self.player.hold = self.cfg["hold_ms"] / 1000.0
         self.player.settle = self.cfg["settle_ms"] / 1000.0
+        self.player.anchor = self.cfg["anchor_window"]
+        self.recorder.anchor = self.cfg["anchor_window"]
+        self.recorder.scope_only = self.cfg["scope_only"]
 
         root.title("%s %s" % (APP_NAME, APP_VERSION))
         root.configure(fg_color=T.BG)
@@ -980,7 +1157,10 @@ class App:
         self.pages.grid(row=1, column=0, sticky="nsew", padx=16)
 
         self.page_ctrl = ctk.CTkFrame(self.pages, fg_color="transparent")
-        self.page_cfg = ctk.CTkFrame(self.pages, fg_color="transparent")
+        self.page_cfg = ctk.CTkScrollableFrame(
+            self.pages, fg_color="transparent", corner_radius=0,
+            scrollbar_button_color=T.CARD_2,
+            scrollbar_button_hover_color=T.HOVER)
         self._build_control(self.page_ctrl)
         self._build_config(self.page_cfg)
         self.show_tab("Controle")
@@ -1155,9 +1335,70 @@ class App:
             corpo, 2, "Intervalo de movimento", self.cfg["move_ms"], 4, 100,
             2, "Na gravação: intervalo mínimo entre dois pontos de "
                "movimento. Maior = macro mais leve, menos fiel.")
+        self.step_count = self._time_row(
+            corpo, 3, "Contagem antes de tocar", self.cfg["countdown_s"], 0,
+            10, 1, "Segundos entre apertar reproduzir e a macro começar — "
+                   "tempo de clicar no jogo e tirar a mão.", sufixo="s")
+
+        # ---- janela alvo
+        jn = Card(page)
+        jn.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        jn.grid_columnconfigure(0, weight=1)
+        SectionTitle(jn, "Janela alvo").grid(row=0, column=0, sticky="ew",
+                                             padx=14, pady=(12, 2))
+        ctk.CTkLabel(jn, text="Ancora a macro na janela do jogo: as posições "
+                              "passam a ser relativas a ela, então mover a "
+                              "janela não quebra mais a gravação.",
+                     text_color=T.FAINT, font=font(11), anchor="w",
+                     justify="left", wraplength=430).grid(
+            row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        alvo = ctk.CTkFrame(jn, fg_color="transparent")
+        alvo.grid(row=2, column=0, sticky="ew", padx=14)
+        alvo.grid_columnconfigure(0, weight=1)
+        self.target_var = tk.StringVar(value="nenhuma — usa a janela em foco "
+                                             "quando a gravação começa")
+        ctk.CTkLabel(alvo, textvariable=self.target_var, text_color=T.TEXT,
+                     font=font(11, mono=True), anchor="w",
+                     wraplength=300, justify="left").grid(row=0, column=0,
+                                                          sticky="ew")
+        self.target_btn = ctk.CTkButton(
+            alvo, text="Detectar (3s)", command=self.detect_target, width=104,
+            height=28, corner_radius=T.R_SM, fg_color=T.CARD_2,
+            hover_color=T.HOVER, text_color=T.TEXT, font=font(11),
+            state="normal" if IS_WINDOWS else "disabled")
+        self.target_btn.grid(row=0, column=1, padx=(8, 0))
+        ctk.CTkButton(alvo, text="Limpar", command=self.clear_target, width=64,
+                      height=28, corner_radius=T.R_SM, fg_color=T.CARD_2,
+                      hover_color=T.HOVER, text_color=T.MUTED,
+                      font=font(11)).grid(row=0, column=2, padx=(6, 0))
+
+        sw = ctk.CTkFrame(jn, fg_color="transparent")
+        sw.grid(row=3, column=0, sticky="ew", padx=14, pady=(12, 12))
+        self.anchor_sw = ctk.CTkSwitch(
+            sw, text="Ancorar coordenadas na janela", command=self.on_anchor,
+            progress_color=T.ACCENT, button_color="#ffffff",
+            fg_color=T.CARD_2, text_color=T.TEXT, font=font(12),
+            switch_width=38, switch_height=18)
+        self.anchor_sw.select() if self.cfg["anchor_window"] else \
+            self.anchor_sw.deselect()
+        self.anchor_sw.pack(anchor="w")
+        self.scope_sw = ctk.CTkSwitch(
+            sw, text="Capturar só com essa janela em foco",
+            command=self.on_scope, progress_color=T.ACCENT,
+            button_color="#ffffff", fg_color=T.CARD_2, text_color=T.TEXT,
+            font=font(12), switch_width=38, switch_height=18)
+        self.scope_sw.select() if self.cfg["scope_only"] else \
+            self.scope_sw.deselect()
+        self.scope_sw.pack(anchor="w", pady=(8, 0))
+        ctk.CTkLabel(sw, text="Com isso ligado, nada do que você digita fora "
+                              "do jogo chega a ser lido pelo programa.",
+                     text_color=T.FAINT, font=font(10), anchor="w",
+                     justify="left", wraplength=430).pack(anchor="w",
+                                                          pady=(4, 0))
 
         acoes = ctk.CTkFrame(page, fg_color="transparent")
-        acoes.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        acoes.grid(row=3, column=0, sticky="ew", pady=(10, 4))
         ctk.CTkButton(acoes, text="Salvar configurações",
                       command=self.save_config, width=168, height=34,
                       corner_radius=T.R_MD, fg_color=T.ACCENT_D,
@@ -1172,7 +1413,8 @@ class App:
         ctk.CTkLabel(acoes, textvariable=self.cfg_msg, text_color=T.OK,
                      font=font(11)).pack(side="left", padx=6)
 
-    def _time_row(self, master, row, titulo, valor, lo, hi, step, explicacao):
+    def _time_row(self, master, row, titulo, valor, lo, hi, step, explicacao,
+                  sufixo="ms"):
         esq = ctk.CTkFrame(master, fg_color="transparent")
         esq.grid(row=row, column=0, sticky="ew", pady=(0, 10))
         ctk.CTkLabel(esq, text=titulo, text_color=T.TEXT, anchor="w",
@@ -1180,8 +1422,8 @@ class App:
         ctk.CTkLabel(esq, text=explicacao, text_color=T.FAINT, anchor="w",
                      justify="left", wraplength=330,
                      font=font(10)).pack(fill="x")
-        s = Stepper(master, value=valor, lo=lo, hi=hi, step=step, suffix="ms",
-                    command=self.on_timing)
+        s = Stepper(master, value=valor, lo=lo, hi=hi, step=step,
+                    suffix=sufixo, command=self.on_timing)
         s.grid(row=row, column=1, sticky="e", padx=(20, 0), pady=(0, 10))
         return s
 
@@ -1194,6 +1436,10 @@ class App:
         self.chips = ctk.CTkFrame(bar, fg_color="transparent")
         self.chips.pack(side="left", padx=12)
         self.render_chips()
+
+        self.target_chip = tk.StringVar(value="alvo: automático")
+        ctk.CTkLabel(bar, textvariable=self.target_chip, text_color=T.FAINT,
+                     font=font(10, mono=True)).pack(side="left", padx=(6, 0))
 
         direita = ctk.CTkFrame(bar, fg_color="transparent")
         direita.pack(side="right", padx=12)
@@ -1248,7 +1494,8 @@ class App:
         if not nome:
             return
         try:
-            caminho = Library.save(nome, self.recorder.events)
+            caminho = Library.save(nome, self.recorder.events,
+                                   self.macro_window)
         except Exception as exc:
             messagebox.showerror(APP_NAME, "Não consegui salvar: %s" % exc)
             return
@@ -1267,8 +1514,7 @@ class App:
 
     def load_path(self, caminho):
         try:
-            with open(caminho, "r", encoding="utf-8") as f:
-                self.recorder.events = json.load(f)["events"]
+            self.recorder.events, self.macro_window = Library.read(caminho)
         except Exception as exc:
             messagebox.showerror(APP_NAME, "Não consegui ler: %s" % exc)
             return
@@ -1302,6 +1548,55 @@ class App:
         self.render_chips()
         self._start_hotkeys()          # registra de novo com a tecla nova
 
+    # ------------------------------------------------ janela alvo
+    def _is_own(self, hwnd):
+        """A janela e do proprio Magrow?"""
+        try:
+            if hwnd == self.root.winfo_id():
+                return True
+        except Exception:
+            pass
+        return WinWindows.title(hwnd).startswith(APP_NAME)
+
+    def set_target(self, hwnd):
+        self.target_hwnd = hwnd
+        self.target_title = WinWindows.title(hwnd) or "(sem título)"
+        self.target_var.set(self.target_title)
+        self.target_chip.set("alvo: " + self.target_title[:28])
+
+    def clear_target(self):
+        self.target_hwnd = 0
+        self.target_title = ""
+        self.target_var.set("nenhuma — usa a janela em foco quando a "
+                            "gravação começa")
+        self.target_chip.set("alvo: automático")
+
+    def detect_target(self):
+        """Espera 3 s para voce clicar no jogo e pega a janela em foco."""
+        self._det = 3
+        self._detect_tick()
+
+    def _detect_tick(self):
+        if self._det > 0:
+            self.target_btn.configure(text="clique nela… %d" % self._det)
+            self._det -= 1
+            self.root.after(1000, self._detect_tick)
+            return
+        self.target_btn.configure(text="Detectar (3s)")
+        hwnd = WinWindows.foreground()
+        if hwnd and not self._is_own(hwnd):
+            self.set_target(hwnd)
+        else:
+            self.target_var.set("não deu — o Magrow estava em foco na hora")
+
+    def on_anchor(self):
+        ligado = bool(self.anchor_sw.get())
+        self.recorder.anchor = ligado
+        self.player.anchor = ligado
+
+    def on_scope(self):
+        self.recorder.scope_only = bool(self.scope_sw.get())
+
     def on_timing(self, _=None):
         self.player.hold = self.step_hold.get() / 1000.0
         self.player.settle = self.step_settle.get() / 1000.0
@@ -1317,8 +1612,11 @@ class App:
         self.cfg["hold_ms"] = self.step_hold.get()
         self.cfg["settle_ms"] = self.step_settle.get()
         self.cfg["move_ms"] = self.step_move.get()
+        self.cfg["countdown_s"] = self.step_count.get()
         self.cfg["topmost"] = bool(self.topmost.get())
         self.cfg["record_moves"] = bool(self.moves.get())
+        self.cfg["anchor_window"] = bool(self.anchor_sw.get())
+        self.cfg["scope_only"] = bool(self.scope_sw.get())
         ok = self.cfg.save()
         self.cfg_msg.set("salvo em config.json" if ok else "falhou ao salvar")
         self.root.after(2500, lambda: self.cfg_msg.set(""))
@@ -1328,12 +1626,19 @@ class App:
         self.step_hold.set(self.cfg["hold_ms"])
         self.step_settle.set(self.cfg["settle_ms"])
         self.step_move.set(self.cfg["move_ms"])
+        self.step_count.set(self.cfg["countdown_s"])
+        self.anchor_sw.select() if self.cfg["anchor_window"] else \
+            self.anchor_sw.deselect()
+        self.scope_sw.select() if self.cfg["scope_only"] else \
+            self.scope_sw.deselect()
         self.moves.select() if self.cfg["record_moves"] else self.moves.deselect()
         self.topmost.select() if self.cfg["topmost"] else self.topmost.deselect()
         for nome, b in self.key_btns.items():
             b.configure(text=key_label(self.cfg.key(nome)))
         self.on_timing()
         self.on_moves()
+        self.on_anchor()
+        self.on_scope()
         self.set_topmost(self.cfg["topmost"])
         self.render_chips()
         self._start_hotkeys()
@@ -1449,7 +1754,15 @@ class App:
         if self.player.running:
             return
         self.recorder.record_moves = bool(self.moves.get())
-        self.recorder.start()
+        # alvo explicito, ou a janela que estava em foco ao apertar F9
+        hwnd = self.target_hwnd
+        if not hwnd:
+            fg = WinWindows.foreground()
+            if fg and not self._is_own(fg):
+                hwnd = fg
+                self.set_target(fg)
+        self.recorder.start(hwnd)
+        self.macro_window = None
         self.macro_name.set("gravação nova")
         self.selected_path = None
         self.refresh_library()
@@ -1457,21 +1770,52 @@ class App:
         self._tick()
 
     def play(self):
-        if self.recorder.active or self.player.running:
+        if self.recorder.active or self.player.running or self._count_job:
             return
         if not self.recorder.events:
             messagebox.showinfo(APP_NAME, "Grave ou carregue uma macro antes.")
             return
+        self._count = self.step_count.get()
+        if self._count > 0:
+            self.set_state("Preparando", T.WARN, "clique no jogo…")
+            self._countdown()
+        else:
+            self._start_play()
+
+    def _countdown(self):
+        """Tempo de clicar no jogo antes da macro comecar."""
+        if self._count <= 0:
+            self._count_job = None
+            self._start_play()
+            return
+        texto = "começando em %d…" % self._count
+        self.sub.set(texto)
+        self.overlay.sub_var.set(texto)
+        self._count -= 1
+        self._count_job = self.root.after(1000, self._countdown)
+
+    def _start_play(self):
+        self._count = 0
         self.set_state("Reproduzindo", T.OK, "iniciando")
         self.player.start(self.recorder.events, self.repeats.get(),
-                          self.speed.get())
+                          self.speed.get(), self.macro_window)
 
     def stop_all(self):
+        # cancela a contagem regressiva, se estiver rolando
+        if self._count_job:
+            self.root.after_cancel(self._count_job)
+            self._count_job = None
+        self._count = 0
         if self.recorder.active:
             self.recorder.stop()
+            self.macro_window = self.recorder.window
             self.refresh()
         if self.player.running:
             self.player.stop()
+        # botao de panico: solta teclas e botoes presos, sempre
+        self.player.panic()
+        if not (self.recorder.active or self.player.running):
+            self.refresh()
 
     def on_play_finish(self):
         self.root.after(0, self.refresh)

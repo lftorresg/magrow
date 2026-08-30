@@ -25,6 +25,9 @@ O Magrow é a mesma ferramenta escrita para você auditar:
   `config.json`.
 - **A captura é condicionada.** Eventos só são acumulados enquanto a gravação está ligada
   — veja o `if not self.active: return` no começo de cada callback do `Recorder`.
+- **Escopo de janela opcional.** Ligue *capturar só com a janela alvo em foco* e nada do
+  que você digita fora do jogo chega a ser lido — a checagem acontece antes de tudo, no
+  `Recorder._in_scope`.
 
 ## Instalação
 
@@ -55,6 +58,11 @@ As quatro são reconfiguráveis na aba Configurações.
 - **Velocidade** — de 0.25x a 4x.
 - **Modo compacto** — um painel de 252px sempre por cima, com os mesmos botões de
   transporte, para controlar a macro sem sair do jogo.
+- **Janela alvo** — ancora a macro na janela do jogo, então mover a janela não quebra mais
+  a gravação. Detectada sozinha quando você começa a gravar de dentro do jogo, ou definida
+  na mão nas Configurações.
+- **Contagem regressiva** — 3 segundos entre apertar reproduzir e a macro começar, tempo
+  de clicar de volta no jogo.
 
 <p align="center">
   <img src="docs/compacto.png" width="380" alt="Painel compacto">
@@ -75,6 +83,12 @@ próprio Windows. Efeito colateral: a tecla reservada deixa de chegar ao jogo.
 **Os cliques vão por `SendInput` com coordenada absoluta**, e não `SetCursorPos` +
 `mouse_event`. Jogo que lê raw input costuma ignorar a combinação antiga.
 
+**As coordenadas são ancoradas na janela alvo.** Cada evento guarda a posição relativa ao
+canto da janela junto com a absoluta; na reprodução a janela é localizada de novo e o
+deslocamento (mais qualquer mudança de tamanho) é aplicado. A macro sobrevive a mover a
+janela e pode ser compartilhada com alguém cuja janela está em outro lugar. Gravações
+antigas, sem os campos relativos, continuam tocando por coordenada absoluta.
+
 **O clique fica pressionado no mínimo 55 ms.** Clique mais curto que um quadro não existe
 do ponto de vista do jogo: se o botão desce e sobe dentro dos mesmos 16 ms a 60 fps, não
 aconteceu nada. Há também uma pausa de 25 ms entre mover o cursor e apertar, para o jogo
@@ -86,8 +100,8 @@ registrar o que está embaixo dele. Os dois são ajustáveis nas Configurações
   reproduzir posições absolutas frequentemente não gira a câmera. Cliques e teclas
   funcionam; câmera é a parte que costuma falhar. Gravar deltas relativos está no
   roadmap.
-- **Coordenadas absolutas.** Mover a janela do jogo ou mudar a resolução faz a macro
-  errar o alvo. Grave com a janela sempre na mesma posição (tela cheia ajuda).
+- **A âncora é pelo título da janela.** Se a janela do jogo não for encontrada pelo título
+  gravado, a reprodução cai nas coordenadas absolutas e avisa na linha de status.
 - **Tela cheia exclusiva.** Nenhum programa consegue desenhar por cima dela, nem este —
   troque para tela cheia em janela se quiser o painel flutuante.
 - **Só Windows** para o envio nativo de input e os atalhos globais. O resto do código é
