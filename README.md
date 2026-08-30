@@ -38,8 +38,10 @@ pip install -r requirements.txt
 python Magrow.py
 ```
 
-On Windows you can also drop `Magrow.bat` next to `Magrow.py` and double-click it — it
-installs the dependencies on first run and then launches the app.
+On Windows you can also drop `Magrow.bat` next to `Magrow.py` and double-click it. If
+Python is missing it offers to install it through `winget` (Windows' own package manager,
+no admin needed); then it installs the two dependencies and launches the app. Nothing to
+download by hand.
 
 ## Usage
 

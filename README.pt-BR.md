@@ -40,7 +40,9 @@ python Magrow.py
 ```
 
 No Windows você também pode deixar o `Magrow.bat` na mesma pasta do `Magrow.py` e dar
-duplo clique — ele instala as dependências na primeira vez e abre o programa.
+duplo clique. Se o Python não estiver instalado, ele se oferece para instalar pelo `winget`
+(o gerenciador de pacotes do próprio Windows, sem precisar de administrador); depois
+instala as duas dependências e abre o programa. Nada para baixar na mão.
 
 ## Uso
 
